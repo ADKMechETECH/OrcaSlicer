@@ -1213,7 +1213,8 @@ std::vector<SurfaceFill> group_fills(const Layer &layer, LockRegionParam &lock_p
 
 	for (size_t region_id = 0; region_id < layer.regions().size(); ++ region_id) {
 		const LayerRegion &layerm = *layer.regions()[region_id];
-		// Orca: Bridge anchor overlap, scaled. Applies to the external bridges only.
+		// Orca: Bridge anchor overlap, scaled. Applies to the external bridges and to the bottom surfaces
+		// above the first layer, which is what an overhang turns into when it rests on supports.
 		const coord_t bridge_anchor_overlap = layer.id() > 0 ? coord_t(scale_(layerm.region().config().bridge_anchor_overlap.value)) : 0;
 		// The area the extended bridges of this region may take. The bridge extrusions end at its outline,
 		// thus they reach the center line of the outer wall at most.
@@ -1224,7 +1225,23 @@ std::vector<SurfaceFill> group_fills(const Layer &layer, LockRegionParam &lock_p
 	        	const SurfaceFillParams *params = region_to_surface_params[region_id][&surface - &layerm.fill_surfaces.surfaces.front()];
 				if (params != nullptr) {
 	        		SurfaceFill &fill = surface_fills[params->idx];
-					if (bridge_anchor_overlap > 0 && surface.surface_type == stBottomBridge && params->extrusion_role == erBridgeInfill) {
+					const bool anchor_bridge = bridge_anchor_overlap > 0 && surface.surface_type == stBottomBridge && params->extrusion_role == erBridgeInfill;
+					const bool anchor_bottom = bridge_anchor_overlap > 0 && surface.surface_type == stBottom && params->extrusion_role == erBottomSurface;
+					if (anchor_bridge || anchor_bottom) {
+						// The direction the lines of this surface are extruded along, negative if it has none.
+						double anchor_direction = -1.;
+						if (anchor_bridge)
+							anchor_direction = params->bridge_angle;
+						else if (params->pattern == ipRectilinear || params->pattern == ipMonotonic || params->pattern == ipMonotonicLine || params->pattern == ipAlignedRectilinear) {
+							// Mirrors Fill::_infill_direction(): these fills alternate by 90 degrees on odd layers unless told not to.
+							const auto &region_config = layerm.region().config();
+							const bool  alternates    = params->pattern != ipAlignedRectilinear && ! params->fixed_angle &&
+							                            ! (region_config.zaa_enabled && region_config.zaa_dont_alternate_fill_direction);
+							anchor_direction = double(params->angle) + ((alternates && (layer.id() & 1)) ? 0.5 * M_PI : 0.);
+							anchor_direction = std::fmod(anchor_direction, 2. * M_PI);
+							if (anchor_direction < 0)
+								anchor_direction += 2. * M_PI;
+						}
 						if (! layer_fill_areas_collected) {
 							for (const LayerRegion *other : layer.regions())
 								polygons_append(layer_fill_areas, to_polygons(other->fill_expolygons));
@@ -1235,7 +1252,7 @@ std::vector<SurfaceFill> group_fills(const Layer &layer, LockRegionParam &lock_p
 							bridge_anchor_allowed = offset_ex(union_ex(layerm.slices.surfaces), - 0.5f * float(layerm.flow(frExternalPerimeter).scaled_width()));
 							bridge_anchor_allowed_collected = true;
 						}
-						ExPolygons extended = extend_bridge_into_walls(surface.expolygon, params->bridge_angle, bridge_anchor_overlap, bridge_anchor_allowed, layer_fill_areas);
+						ExPolygons extended = extend_bridge_into_walls(surface.expolygon, anchor_direction, bridge_anchor_overlap, bridge_anchor_allowed, layer_fill_areas);
 						if (fill.region_id == size_t(-1)) {
 							fill.region_id = region_id;
 							fill.surface = surface;
