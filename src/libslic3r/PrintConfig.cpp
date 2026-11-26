@@ -1713,6 +1713,8 @@ void PrintConfigDef::init_fff_params()
                      "This improves the bond between a bridge and its walls, which is especially useful for flexible filaments "
                      "and for parts where the bridge is loaded. The lines are extended only along the bridging direction "
                      "and they never reach past the center line of the outer wall of the part.\n\n"
+                     "It also applies to the bottom surface printed on top of supports, which replaces the bridge "
+                     "when the supports leave no gap below it. "
                      "A value of about one wall line width anchors the bridge into the innermost wall. "
                      "Too large a value may cause over-extrusion where the bridge overlaps the walls.\n"
                      "Set to 0 to disable.");
