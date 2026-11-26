@@ -607,12 +607,14 @@ void LayerRegion::process_external_surfaces(const Layer *lower_layer, const Poly
     const float anchor_overlap = lower_layer != nullptr ? float(scale_(this->region().config().bridge_anchor_overlap.value)) : 0.f;
     // Their outlines before the expansion, which the overlap is measured from.
     ExPolygons  raw_bridges, raw_bottoms;
-    if (anchor_overlap > 0)
-        for (const Surface &surface : this->fill_surfaces.surfaces)
+    if (anchor_overlap > 0) {
+        for (const Surface &surface : this->fill_surfaces.surfaces) {
             if (surface.surface_type == stBottomBridge)
                 raw_bridges.emplace_back(surface.expolygon);
             else if (surface.surface_type == stBottom)
                 raw_bottoms.emplace_back(surface.expolygon);
+        }
+    }
 
     // Expand the top / bottom / bridge surfaces into the shell thickness solid infills.
     double     layer_thickness;
