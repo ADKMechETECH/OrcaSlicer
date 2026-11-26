@@ -1231,7 +1231,8 @@ std::vector<SurfaceFill> group_fills(const Layer &layer, LockRegionParam &lock_p
 							layer_fill_areas_collected = true;
 						}
 						if (! bridge_anchor_allowed_collected) {
-							bridge_anchor_allowed = offset_ex(layerm.slices.surfaces, - 0.5f * float(layerm.flow(frExternalPerimeter).scaled_width()));
+							// The slices are split by surface type, merge them first, so that shrinking them opens no gap between them.
+							bridge_anchor_allowed = offset_ex(union_ex(layerm.slices.surfaces), - 0.5f * float(layerm.flow(frExternalPerimeter).scaled_width()));
 							bridge_anchor_allowed_collected = true;
 						}
 						ExPolygons extended = extend_bridge_into_walls(surface.expolygon, params->bridge_angle, bridge_anchor_overlap, bridge_anchor_allowed, layer_fill_areas);
