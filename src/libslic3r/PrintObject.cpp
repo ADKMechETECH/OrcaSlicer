@@ -724,6 +724,10 @@ void PrintObject::prepare_infill()
     this->process_external_surfaces();
     m_print->throw_if_canceled();
 
+    // Orca: Turn the sparse infill below the anchors of the bridges solid, if asked for.
+    this->solidify_below_bridge_anchors();
+    m_print->throw_if_canceled();
+
     // Debugging output.
 #ifdef SLIC3R_DEBUG_SLICE_PROCESSING
     for (size_t region_id = 0; region_id < this->num_printing_regions(); ++ region_id) {
@@ -1717,11 +1721,10 @@ bool PrintObject::invalidate_state_by_config_options(
             //BBS
             || opt_key == "bridge_line_width"
             || opt_key == "bridge_density"
+            || opt_key == "bridge_anchor_overlap"
+            || opt_key == "bridge_anchor_solid_layers"
             || opt_key == "internal_bridge_density") {
             steps.emplace_back(posPrepareInfill);
-        } else if (opt_key == "bridge_anchor_overlap") {
-            // Orca: Applied when the bridge toolpaths are generated, see group_fills().
-            steps.emplace_back(posInfill);
         } else if (
                opt_key == "top_surface_pattern"
             || opt_key == "bottom_surface_pattern"
@@ -2463,6 +2466,88 @@ void PrintObject::detect_surfaces_type()
 
     // Mark the object to have the region slices classified (typed, which also means they are split based on whether they are supported, bridging, top layers etc.)
     m_typed_slices = true;
+}
+
+// Orca: Bridge anchor solid layers. Where a bridge, or a bottom surface resting on supports, lands on the layer
+// below, it may lie over sparse infill, more so with a long bridge anchor overlap. Turn the sparse infill of
+// the given number of layers below the landing zone solid, so that the ends of the bridge get a full bed to bond to.
+// bridge_over_infill() then supports each of the solid patches over the sparse infill as usual.
+void PrintObject::solidify_below_bridge_anchors()
+{
+    const size_t num_layers = m_layers.size();
+    // Landing zones of each layer: the parts of its bridges and bottom surfaces lying on the layer below,
+    // and the number of layers to make solid below them.
+    std::vector<ExPolygons> landing_zones(num_layers);
+    std::vector<int>        landing_depths(num_layers, 0);
+    int                     max_depth = 0;
+    for (size_t layer_idx = 1; layer_idx < num_layers; ++ layer_idx) {
+        const Layer *layer = m_layers[layer_idx];
+        if (layer->lower_layer == nullptr)
+            continue;
+        ExPolygons anchored;
+        int        depth = 0;
+        for (const LayerRegion *layerm : layer->regions()) {
+            const PrintRegionConfig &config = layerm->region().config();
+            if (config.bridge_anchor_solid_layers.value <= 0)
+                continue;
+            bool found = false;
+            for (const Surface &surface : layerm->fill_surfaces.surfaces)
+                if (surface.surface_type == stBottomBridge || surface.surface_type == stBottom) {
+                    anchored.emplace_back(surface.expolygon);
+                    found = true;
+                }
+            if (found)
+                depth = std::max(depth, config.bridge_anchor_solid_layers.value);
+        }
+        if (anchored.empty())
+            continue;
+        landing_zones[layer_idx]  = intersection_ex(union_ex(anchored), layer->lower_layer->lslices);
+        landing_depths[layer_idx] = depth;
+        max_depth = std::max(max_depth, depth);
+        m_print->throw_if_canceled();
+    }
+    if (max_depth == 0)
+        return;
+
+    BOOST_LOG_TRIVIAL(info) << "Solidifying the infill below the bridge anchors..." << log_memory_info();
+    for (size_t layer_idx = 0; layer_idx + 1 < num_layers; ++ layer_idx) {
+        // The landing zones of the layers above reaching down to this layer.
+        ExPolygons zones;
+        for (size_t upper_idx = layer_idx + 1; upper_idx < num_layers && upper_idx <= layer_idx + size_t(max_depth); ++ upper_idx)
+            if (! landing_zones[upper_idx].empty() && int(upper_idx - layer_idx) <= landing_depths[upper_idx])
+                append(zones, landing_zones[upper_idx]);
+        if (zones.empty())
+            continue;
+        zones = union_ex(zones);
+        for (LayerRegion *layerm : m_layers[layer_idx]->regions()) {
+            // Widen the zones a bit, so that the solid patch is not narrower than the lines it is filled with.
+            const ExPolygons zones_grown = offset_ex(zones, float(layerm->flow(frSolidInfill).scaled_spacing()));
+            Surfaces         new_surfaces;
+            bool             changed = false;
+            for (Surface &surface : layerm->fill_surfaces.surfaces) {
+                if (surface.surface_type != stInternal) {
+                    new_surfaces.emplace_back(std::move(surface));
+                    continue;
+                }
+                const ExPolygons this_surface { surface.expolygon };
+                ExPolygons       solid = intersection_ex(this_surface, zones_grown);
+                if (solid.empty()) {
+                    new_surfaces.emplace_back(std::move(surface));
+                    continue;
+                }
+                changed = true;
+                for (const ExPolygon &expoly : diff_ex(this_surface, zones_grown))
+                    new_surfaces.emplace_back(surface, expoly);
+                Surface solid_templ(surface, ExPolygon());
+                solid_templ.surface_type = stInternalSolid;
+                for (const ExPolygon &expoly : solid)
+                    new_surfaces.emplace_back(solid_templ, expoly);
+            }
+            if (changed)
+                layerm->fill_surfaces.surfaces = std::move(new_surfaces);
+        }
+        m_print->throw_if_canceled();
+    }
 }
 
 void PrintObject::process_external_surfaces()
