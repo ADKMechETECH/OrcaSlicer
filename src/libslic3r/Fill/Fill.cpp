@@ -914,6 +914,57 @@ void split_solid_surface(size_t layer_id, const SurfaceFill &fill, ExPolygons &n
 #endif
 }
 
+// Orca: Extend an external bridge into the walls surrounding it, so that the ends of the bridge lines are fused
+// into the walls instead of only touching the inner edge of the innermost one.
+// The bridge is swept by "distance" along its bridging direction only: growing it sideways would just lay bridge
+// lines along and over the walls running parallel to the bridge. A bridge of unknown direction grows evenly.
+// "allowed" limits the growth to the inside of the region, "layer_fill_areas" keeps it out of the other infills
+// of the layer, so only the band taken by the walls is grown into.
+static ExPolygons extend_bridge_into_walls(
+    const ExPolygon &bridge,
+    const double     bridge_angle,
+    const coord_t    distance,
+    const ExPolygons &allowed,
+    const Polygons   &layer_fill_areas)
+{
+    ExPolygons grown;
+    if (bridge_angle >= 0) {
+        const Point shift(coord_t(std::round(std::cos(bridge_angle) * double(distance))),
+                          coord_t(std::round(std::sin(bridge_angle) * double(distance))));
+        // The swept area is the bridge itself and each of its edges swept along the bridging direction.
+        Polygons swept = to_polygons(bridge);
+        auto sweep_ring = [&swept, &shift](const Polygon &ring) {
+            const size_t n = ring.points.size();
+            for (size_t i = 0; i < n; ++ i) {
+                const Point &a = ring.points[i];
+                const Point &b = ring.points[(i + 1) % n];
+                Polygon quad;
+                quad.points = { Point(a - shift), Point(b - shift), Point(b + shift), Point(a + shift) };
+                const double quad_area = quad.area();
+                // Skip the edges parallel to the bridging direction, they sweep no area.
+                if (std::abs(quad_area) < double(SCALED_EPSILON) * double(SCALED_EPSILON))
+                    continue;
+                if (quad_area < 0)
+                    std::reverse(quad.points.begin(), quad.points.end());
+                swept.emplace_back(std::move(quad));
+            }
+        };
+        sweep_ring(bridge.contour);
+        for (const Polygon &hole : bridge.holes)
+            sweep_ring(hole);
+        grown = union_ex(swept);
+    } else
+        grown = offset_ex(bridge, float(distance));
+
+    // Only the part of the growth inside the walls of this region is kept.
+    ExPolygons growth = diff_ex(intersection_ex(grown, allowed), layer_fill_areas);
+    if (growth.empty())
+        return { bridge };
+    growth.emplace_back(bridge);
+    // The growth touches the bridge along its outline, the safety offset merges the two reliably.
+    return union_ex(growth, ExPolygons(), true);
+}
+
 std::vector<SurfaceFill> group_fills(const Layer &layer, LockRegionParam &lock_param)
 {
 	std::vector<SurfaceFill> surface_fills;
@@ -1155,13 +1206,49 @@ std::vector<SurfaceFill> group_fills(const Layer &layer, LockRegionParam &lock_p
 		surface_fills.emplace_back(params);
 	}
 
+	// Orca: Bridge anchor overlap. The infill areas of the whole layer, which the extended bridges must not enter.
+	// Collected lazily, only once a bridge to extend is found.
+	Polygons layer_fill_areas;
+	bool     layer_fill_areas_collected = false;
+
 	for (size_t region_id = 0; region_id < layer.regions().size(); ++ region_id) {
 		const LayerRegion &layerm = *layer.regions()[region_id];
+		// Orca: Bridge anchor overlap, scaled. Applies to the external bridges only.
+		const coord_t bridge_anchor_overlap = layer.id() > 0 ? coord_t(scale_(layerm.region().config().bridge_anchor_overlap.value)) : 0;
+		// The area the extended bridges of this region may take. The bridge extrusions end at its outline,
+		// thus they reach the center line of the outer wall at most.
+		ExPolygons bridge_anchor_allowed;
+		bool       bridge_anchor_allowed_collected = false;
 	    for (const Surface &surface : layerm.fill_surfaces.surfaces)
 	        if (surface.surface_type != stInternalVoid) {
 	        	const SurfaceFillParams *params = region_to_surface_params[region_id][&surface - &layerm.fill_surfaces.surfaces.front()];
 				if (params != nullptr) {
 	        		SurfaceFill &fill = surface_fills[params->idx];
+					if (bridge_anchor_overlap > 0 && surface.surface_type == stBottomBridge && params->extrusion_role == erBridgeInfill) {
+						if (! layer_fill_areas_collected) {
+							for (const LayerRegion *other : layer.regions())
+								polygons_append(layer_fill_areas, to_polygons(other->fill_expolygons));
+							layer_fill_areas_collected = true;
+						}
+						if (! bridge_anchor_allowed_collected) {
+							bridge_anchor_allowed = offset_ex(layerm.slices.surfaces, - 0.5f * float(layerm.flow(frExternalPerimeter).scaled_width()));
+							bridge_anchor_allowed_collected = true;
+						}
+						ExPolygons extended = extend_bridge_into_walls(surface.expolygon, params->bridge_angle, bridge_anchor_overlap, bridge_anchor_allowed, layer_fill_areas);
+						if (fill.region_id == size_t(-1)) {
+							fill.region_id = region_id;
+							fill.surface = surface;
+							fill.surface.bridge_angle = params->bridge_angle;
+							fill.surface.expolygon.clear();
+							fill.region_id_group.push_back(region_id);
+							fill.no_overlap_expolygons = layerm.fill_no_overlap_expolygons;
+						} else if (std::find(fill.region_id_group.begin(), fill.region_id_group.end(), region_id) == fill.region_id_group.end()) {
+							fill.region_id_group.push_back(region_id);
+							fill.no_overlap_expolygons = union_ex(fill.no_overlap_expolygons, layerm.fill_no_overlap_expolygons);
+						}
+						append(fill.expolygons, std::move(extended));
+						continue;
+					}
                     if (fill.region_id == size_t(-1)) {
 	        			fill.region_id = region_id;
 	        			fill.surface = surface;

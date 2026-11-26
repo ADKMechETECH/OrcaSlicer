@@ -1705,6 +1705,23 @@ void PrintConfigDef::init_fff_params()
     def->mode = comAdvanced;
     def->set_default_value(new ConfigOptionPercent(100));
 
+    def = this->add("bridge_anchor_overlap", coFloat);
+    def->label = L("Bridge anchor overlap");
+    def->category = L("Strength");
+    def->tooltip = L("Extends the ends of external bridge lines into the walls surrounding the bridge by this distance, "
+                     "so that the bridge is fused into the walls instead of only touching the inner edge of the innermost wall.\n\n"
+                     "This improves the bond between a bridge and its walls, which is especially useful for flexible filaments "
+                     "and for parts where the bridge is loaded. The lines are extended only along the bridging direction "
+                     "and they never reach past the center line of the outer wall of the part.\n\n"
+                     "A value of about one wall line width anchors the bridge into the innermost wall. "
+                     "Too large a value may cause over-extrusion where the bridge overlaps the walls.\n"
+                     "Set to 0 to disable.");
+    def->sidetext = L("mm");
+    def->min = 0;
+    def->max = 10;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(0.));
+
     def = this->add("internal_bridge_density", coPercent);
     def->label = L("Internal bridge density");
     def->category = L("Strength");

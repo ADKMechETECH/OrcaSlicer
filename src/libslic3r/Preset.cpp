@@ -1457,6 +1457,7 @@ static std::vector<std::string> s_Preset_print_options{
     "wipe_before_external_loop",
     "retract_after_outer_wall",
     "bridge_density",
+    "bridge_anchor_overlap",
     "internal_bridge_density",
     "precise_outer_wall",
     "bridge_acceleration",

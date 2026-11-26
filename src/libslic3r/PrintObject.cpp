@@ -1719,6 +1719,9 @@ bool PrintObject::invalidate_state_by_config_options(
             || opt_key == "bridge_density"
             || opt_key == "internal_bridge_density") {
             steps.emplace_back(posPrepareInfill);
+        } else if (opt_key == "bridge_anchor_overlap") {
+            // Orca: Applied when the bridge toolpaths are generated, see group_fills().
+            steps.emplace_back(posInfill);
         } else if (
                opt_key == "top_surface_pattern"
             || opt_key == "bottom_surface_pattern"
