@@ -516,6 +516,58 @@ Surfaces expand_merge_surfaces(
     return out;
 }
 
+// Orca: Bridge anchor overlap. Make the surfaces land on the layer below by "anchor_overlap", measured from
+// "raw_surfaces", their outlines before any expansion. The regular expansion stops at the far side of the zone
+// it starts in, usually the narrow solid strip over the walls of the layer below. This one carries on over
+// the sparse infill behind it. The zones are trimmed by what the surfaces take from them.
+static void extend_surface_anchors(
+    Surfaces                   &surfaces,
+    const ExPolygons           &raw_surfaces,
+    std::vector<ExpansionZone> &expansion_zones,
+    const size_t                num_zones,
+    const float                 anchor_overlap)
+{
+    if (anchor_overlap <= 0 || surfaces.empty() || raw_surfaces.empty())
+        return;
+    ExPolygons zones;
+    for (size_t i = 0; i < num_zones && i < expansion_zones.size(); ++ i)
+        append(zones, expansion_zones[i].expolygons);
+    if (zones.empty())
+        return;
+    // What may be taken from the zones.
+    ExPolygons available = intersection_ex(offset_ex(union_ex(raw_surfaces), anchor_overlap), union_ex(zones));
+    if (available.empty())
+        return;
+
+    Surfaces out;
+    out.reserve(surfaces.size());
+    bool     extended = false;
+    for (const Surface &surface : surfaces) {
+        const ExPolygons this_surface { surface.expolygon };
+        ExPolygons       merged = available;
+        merged.emplace_back(surface.expolygon);
+        merged = union_ex(merged, ExPolygons(), true);
+        // Keep the part connected to the surface. What lies within reach, but behind a gap, is not its anchor.
+        bool found = false;
+        for (ExPolygon &expoly : merged)
+            if (! intersection_ex(ExPolygons{ expoly }, this_surface).empty()) {
+                out.emplace_back(surface, expoly);
+                available = diff_ex(available, ExPolygons{ expoly });
+                found = true;
+            }
+        if (found)
+            extended = true;
+        else
+            out.emplace_back(surface);
+    }
+    if (! extended)
+        return;
+    surfaces = std::move(out);
+    const ExPolygons taken = union_ex(to_expolygons(surfaces));
+    for (size_t i = 0; i < num_zones && i < expansion_zones.size(); ++ i)
+        expansion_zones[i].expolygons = diff_ex(expansion_zones[i].expolygons, taken);
+}
+
 void LayerRegion::process_external_surfaces(const Layer *lower_layer, const Polygons *lower_layer_covered)
 {
     using namespace Slic3r::Algorithm;
@@ -549,6 +601,18 @@ void LayerRegion::process_external_surfaces(const Layer *lower_layer, const Poly
     static constexpr const size_t   max_nr_expansion_steps  = 5;
     // Radius (with added epsilon) to absorb empty regions emering from regularization of ensuring, viz  const float narrow_ensure_vertical_wall_thickness_region_radius = 0.5f * 0.65f * min_perimeter_infill_spacing;
     const float closing_radius = 0.55f * 0.65f * 1.05f * this->flow(frSolidInfill).scaled_spacing();
+
+    // Orca: Bridge anchor overlap. The bridges and the bottom surfaces above the first layer land on the layer
+    // below by at least this distance, also where that takes them over the sparse infill.
+    const float anchor_overlap = lower_layer != nullptr ? float(scale_(this->region().config().bridge_anchor_overlap.value)) : 0.f;
+    // Their outlines before the expansion, which the overlap is measured from.
+    ExPolygons  raw_bridges, raw_bottoms;
+    if (anchor_overlap > 0)
+        for (const Surface &surface : this->fill_surfaces.surfaces)
+            if (surface.surface_type == stBottomBridge)
+                raw_bridges.emplace_back(surface.expolygon);
+            else if (surface.surface_type == stBottom)
+                raw_bottoms.emplace_back(surface.expolygon);
 
     // Expand the top / bottom / bridge surfaces into the shell thickness solid infills.
     double     layer_thickness;
@@ -595,6 +659,8 @@ void LayerRegion::process_external_surfaces(const Layer *lower_layer, const Poly
                     bridge_surface.bridge_angle += custom_angle_rad;
             }
         }
+        // Orca: Into the solid and the sparse infill, not into the top surfaces.
+        extend_surface_anchors(bridges.surfaces, raw_bridges, expansion_zones, 2, anchor_overlap);
         BOOST_LOG_TRIVIAL(trace) << "Processing external surface, detecting bridges - done";
 #ifdef SLIC3R_DEBUG_SLICE_PROCESSING
         {
@@ -615,6 +681,7 @@ void LayerRegion::process_external_surfaces(const Layer *lower_layer, const Poly
 
     expansion_zones.at(0).parameters = RegionExpansionParameters::build(expansion_bottom, expansion_step, max_nr_expansion_steps);
     Surfaces bottoms = expand_merge_surfaces(this->fill_surfaces.surfaces, stBottom, expansion_zones, closing_radius);
+    extend_surface_anchors(bottoms, raw_bottoms, expansion_zones, 2, anchor_overlap);
 
     expansion_zones.at(0).parameters = RegionExpansionParameters::build(expansion_top, expansion_step, max_nr_expansion_steps);
     Surfaces tops = expand_merge_surfaces(this->fill_surfaces.surfaces, stTop, expansion_zones, closing_radius);

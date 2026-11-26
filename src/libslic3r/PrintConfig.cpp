@@ -1708,7 +1708,9 @@ void PrintConfigDef::init_fff_params()
     def = this->add("bridge_anchor_overlap", coFloat);
     def->label = L("Bridge anchor overlap");
     def->category = L("Strength");
-    def->tooltip = L("Extends the ends of external bridge lines into the walls surrounding the bridge by this distance, "
+    def->tooltip = L("Makes external bridges land on the layer below by at least this distance, also where that takes them "
+                     "past the walls of the layer below and over its sparse infill, and "
+                     "extends the ends of external bridge lines into the walls surrounding the bridge by this distance, "
                      "so that the bridge is fused into the walls instead of only touching the inner edge of the innermost wall.\n\n"
                      "This improves the bond between a bridge and its walls, which is especially useful for flexible filaments "
                      "and for parts where the bridge is loaded. The lines are extended only along the bridging direction "
@@ -1723,6 +1725,21 @@ void PrintConfigDef::init_fff_params()
     def->max = 10;
     def->mode = comAdvanced;
     def->set_default_value(new ConfigOptionFloat(0.));
+
+    def = this->add("bridge_anchor_solid_layers", coInt);
+    def->label = L("Bridge anchor solid layers");
+    def->category = L("Strength");
+    def->tooltip = L("Number of layers below the ends of an external bridge, or of a bottom surface resting on supports, "
+                     "in which the sparse infill is replaced with solid infill where the bridge lands on them.\n\n"
+                     "This gives the ends of the bridge a full bed to bond to instead of the lines of the sparse infill. "
+                     "It is most useful together with a bridge anchor overlap long enough to take the bridge past the walls "
+                     "of the layer below.\n"
+                     "Set to 0 to disable.");
+    def->sidetext = L("layers");
+    def->min = 0;
+    def->max = 20;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionInt(0));
 
     def = this->add("internal_bridge_density", coPercent);
     def->label = L("Internal bridge density");
